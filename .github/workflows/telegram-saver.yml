@@ -1,0 +1,110 @@
+name: Telegram Channel Saver
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel_input:
+        description: 'لینک کانال یا نام کاربری (مثال: https://t.me/bbcpersian یا bbcpersian)'
+        required: true
+        type: string
+      message_count:
+        description: 'تعداد پیام برای ذخیره (حداکثر 30)'
+        required: false
+        default: '20'
+        type: string
+
+jobs:
+  save-telegram:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl html2text
+
+      - name: Extract channel username
+        run: |
+          INPUT="${{ github.event.inputs.channel_input }}"
+          COUNT="${{ github.event.inputs.message_count }}"
+          TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+
+          # Extract username from link or direct input
+          if echo "$INPUT" | grep -q "t.me/"; then
+            CHANNEL=$(echo "$INPUT" | sed 's|https://t.me/||' | sed 's|/.*||')
+          else
+            CHANNEL=$(echo "$INPUT" | sed 's/^@//')
+          fi
+
+          echo "Channel: @$CHANNEL"
+          echo "CHANNEL=$CHANNEL" >> $GITHUB_ENV
+          echo "TIMESTAMP=$TIMESTAMP" >> $GITHUB_ENV
+
+          OUTPUT_DIR="telegram_pages/${CHANNEL}_${TIMESTAMP}"
+          mkdir -p "$OUTPUT_DIR"
+          echo "OUTPUT_DIR=$OUTPUT_DIR" >> $GITHUB_ENV
+
+          # Download Telegram web page
+          URL="https://t.me/s/$CHANNEL"
+          echo "Downloading: $URL"
+          curl -L -A "Mozilla/5.0" -o "$OUTPUT_DIR/page.html" "$URL"
+
+          # Extract text content
+          html2text "$OUTPUT_DIR/page.html" > "$OUTPUT_DIR/full_text.txt"
+
+          # Create messages file
+          echo "Messages from @$CHANNEL" > "$OUTPUT_DIR/messages.txt"
+          echo "Date: $(date)" >> "$OUTPUT_DIR/messages.txt"
+          echo "========================================" >> "$OUTPUT_DIR/messages.txt"
+          echo "" >> "$OUTPUT_DIR/messages.txt"
+
+          # Extract message text using simple grep
+          grep 'tgme_widget_message_text' "$OUTPUT_DIR/page.html" | \
+          sed 's/<[^>]*>//g' | \
+          sed 's/^[ \t]*//' | \
+          head -n "$COUNT" >> "$OUTPUT_DIR/messages.txt"
+
+          MSG_COUNT=$(grep -c 'tgme_widget_message_text' "$OUTPUT_DIR/page.html" || echo "0")
+          echo "MSG_COUNT=$MSG_COUNT" >> $GITHUB_ENV
+
+          # Create README
+          cat > "$OUTPUT_DIR/README.md" << EOF
+# Telegram Channel: @$CHANNEL
+
+**Input:** $INPUT  
+**Date:** $(date)  
+**Link:** https://t.me/$CHANNEL
+
+## Messages (last $COUNT)
+
+[Messages](./messages.txt)
+
+## Full Text
+
+[Full text](./full_text.txt)
+
+## Note
+
+- Only public messages from t.me/s/$CHANNEL are saved
+- Maximum 20-30 recent messages
+EOF
+
+          # Create zip
+          cd telegram_pages
+          zip -r "${CHANNEL}_${TIMESTAMP}.zip" "${CHANNEL}_${TIMESTAMP}"
+          cd ..
+          echo "ZIP created: ${CHANNEL}_${TIMESTAMP}.zip"
+
+      - name: Upload to GitHub
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add telegram_pages/
+          git commit -m "Save @${{ env.CHANNEL }} messages (${{ env.MSG_COUNT }} msgs)" || echo "Nothing to commit"
+          git pull --rebase origin ${{ github.ref_name }} || true
+          git push origin HEAD:${{ github.ref_name }}
